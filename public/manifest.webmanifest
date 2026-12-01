@@ -1,0 +1,16 @@
+{
+  "name": "Wardrobe",
+  "short_name": "Wardrobe",
+  "description": "A private notebook for your clothes. Everything stays encrypted on this device.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f2f3ee",
+  "theme_color": "#f2f3ee",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
