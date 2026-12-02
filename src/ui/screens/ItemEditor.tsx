@@ -4,10 +4,11 @@ import { categoryMismatch } from '../../core/shape'
 import { store, useAppState } from '../../data/store'
 import type { DuplicateMatch } from '../../core/duplicates'
 import {
-  CATEGORIES, CATEGORY_DEFAULTS, CATEGORY_KEYS, type Category, COLOR_FAMILIES, COLOR_KEYS, displayName, OCCASION_KEYS, OCCASIONS, PATTERNS, SEASONS, WEATHER_TAGS,
+  CATEGORIES, CATEGORY_DEFAULTS, CATEGORY_KEYS, type Category, type EditableField, COLOR_FAMILIES, COLOR_KEYS, displayName, OCCASION_KEYS, OCCASIONS, PATTERNS, SEASONS, WEATHER_TAGS,
   type ClothingItem, type Pattern, type Season, type WeatherTag,
 } from '../../core/types'
 import { ChipSet, FilePick, Modal, Photo, toast, toggle } from '../components/Bits'
+import { SUBTYPES, subtypesIn } from '../../style/labels'
 import { IconBack, IconCamera, IconHeart, IconTrash } from '../components/Icons'
 
 const FORMALITY = ['Athletic', 'Very casual', 'Casual', 'Smart casual', 'Business', 'Formal']
@@ -43,10 +44,14 @@ export function ItemEditor() {
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   const set = (p: Partial<ClothingItem>) => setDraft((d) => (d ? { ...d, ...p } : d))
+  // Changing an automatic field by hand protects it from later re-analysis.
+  const setF = (p: Partial<ClothingItem>, f: EditableField[]) =>
+    setDraft((d) => (d ? { ...d, ...p, edited: [...new Set([...(d.edited ?? []), ...f])] } : d))
   const needsPick = isNew && !!draft && !picked && !draft.detected?.confident
   const chooseCategory = (c: Category) => {
     setPicked(true)
-    set(isNew ? { category: c, ...CATEGORY_DEFAULTS[c] } : { category: c })
+    const keepSub = draft?.subtype && SUBTYPES[draft.subtype]?.category === c
+    setF(isNew ? { category: c, ...CATEGORY_DEFAULTS[c], subtype: keepSub ? draft?.subtype : undefined } : { category: c, subtype: keepSub ? draft?.subtype : undefined }, ['category'])
   }
   const mismatch = !isNew && draft ? categoryMismatch(draft) : undefined
   const save = async () => { if (!draft) return; saved.current = true; await store.saveItem(draft); toast(isNew ? 'Added to your wardrobe' : 'Saved'); nav('/closet') }
@@ -104,6 +109,15 @@ export function ItemEditor() {
               <small>{needsPick ? 'Couldn’t tell from the photo. Pick one so outfits come out complete.'
                 : isNew && draft.detected?.confident && !picked ? `Looks like ${CATEGORIES[draft.category].label.toLowerCase()} from its shape. Change it if not.` : 'Decides where it goes in an outfit.'}</small>
               <ChipSet single options={CATEGORY_KEYS} selected={needsPick ? [] : [draft.category]} label={(c) => CATEGORIES[c].label} onToggle={chooseCategory} /></div>
+            <label className="field"><span>Kind</span>
+              <select className="select" value={draft.subtype ?? ''} onChange={(e) => {
+                const st = SUBTYPES[e.target.value]
+                setF(st ? { subtype: st.id, formality: st.formality, warmth: Math.max(1, st.warmth), occasions: st.occasions } : { subtype: undefined }, ['subtype'])
+              }}>
+                <option value="">Not sure</option>
+                {subtypesIn([draft.category]).map((id) => <option key={id} value={id}>{SUBTYPES[id]!.label}</option>)}
+              </select>
+              <small>Sets sensible dressiness, warmth and occasions. You can still change them below.</small></label>
             {mismatch && (
               <div className="banner" role="note" style={{ marginBottom: 10 }}>
                 <span>This photo looks like <strong>{CATEGORIES[mismatch].label.toLowerCase()}</strong>, but it’s saved as {CATEGORIES[draft.category].label.toLowerCase()}. That can make outfits incomplete.</span>
@@ -113,17 +127,17 @@ export function ItemEditor() {
             <label className="field"><span>Name</span><input className="input" value={draft.name ?? ''} placeholder="Linen shirt, Chelsea boots…" maxLength={120} onChange={(e) => set({ name: e.target.value || undefined })} /></label>
             <div className="field"><span>Colours</span><small>Detected from the photo. Tap to change.</small>
               <ChipSet swatches options={COLOR_KEYS} selected={draft.colors.map((c) => c.family)} label={(c) => COLOR_FAMILIES[c].label}
-                onToggle={(c) => set({ colors: draft.colors.some((x) => x.family === c) ? draft.colors.filter((x) => x.family !== c) : [...draft.colors, { rgb: 0, family: c, share: draft.colors.length ? 0.2 : 1 }] })} /></div>
+                onToggle={(c) => setF({ colors: draft.colors.some((x) => x.family === c) ? draft.colors.filter((x) => x.family !== c) : [...draft.colors, { rgb: 0, family: c, share: draft.colors.length ? 0.2 : 1 }] }, ['colors'])} /></div>
             <div className="field"><span>Pattern</span>
-              <ChipSet single options={Object.keys(PATTERNS) as Pattern[]} selected={[draft.pattern]} label={(p) => PATTERNS[p]} onToggle={(p) => set({ pattern: p })} /></div>
+              <ChipSet single options={Object.keys(PATTERNS) as Pattern[]} selected={[draft.pattern]} label={(p) => PATTERNS[p]} onToggle={(p) => setF({ pattern: p }, ['pattern'])} /></div>
             <label className="field"><span>How dressy: {FORMALITY[draft.formality]}</span>
-              <input className="range" type="range" min={0} max={5} value={draft.formality} onChange={(e) => set({ formality: Number(e.target.value) })} /></label>
+              <input className="range" type="range" min={0} max={5} value={draft.formality} onChange={(e) => setF({ formality: Number(e.target.value) }, ['formality'])} /></label>
             <label className="field"><span>How warm: {WARMTH[draft.warmth]}</span>
-              <input className="range" type="range" min={1} max={5} value={draft.warmth} onChange={(e) => set({ warmth: Number(e.target.value) })} /></label>
+              <input className="range" type="range" min={1} max={5} value={draft.warmth} onChange={(e) => setF({ warmth: Number(e.target.value) }, ['warmth'])} /></label>
             <label className="switch"><span><strong>Rain-safe</strong><br /><small className="muted">Waterproof coat or shoes, used on rainy days</small></span>
               <input type="checkbox" checked={draft.waterproof} onChange={(e) => set({ waterproof: e.target.checked })} /></label>
             <div className="field"><span>Occasions</span>
-              <ChipSet options={OCCASION_KEYS} selected={draft.occasions} label={(o) => OCCASIONS[o].label} onToggle={(o) => set({ occasions: toggle(draft.occasions, o) })} /></div>
+              <ChipSet options={OCCASION_KEYS} selected={draft.occasions} label={(o) => OCCASIONS[o].label} onToggle={(o) => setF({ occasions: toggle(draft.occasions, o) }, ['occasions'])} /></div>
             <div className="field"><span>Seasons</span>
               <ChipSet options={Object.keys(SEASONS) as Season[]} selected={draft.seasons} label={(x) => SEASONS[x]} onToggle={(x) => set({ seasons: toggle(draft.seasons, x) })} /></div>
             <div className="field"><span>Good for weather</span>
@@ -132,7 +146,7 @@ export function ItemEditor() {
               <label className="field"><span>Brand</span><input className="input" maxLength={80} value={draft.brand ?? ''} onChange={(e) => set({ brand: e.target.value || undefined })} /></label>
               <label className="field"><span>Size</span><input className="input" maxLength={40} value={draft.size ?? ''} onChange={(e) => set({ size: e.target.value || undefined })} /></label>
             </div>
-            <label className="field"><span>Material</span><input className="input" maxLength={80} value={draft.material ?? ''} onChange={(e) => set({ material: e.target.value || undefined })} /></label>
+            <label className="field"><span>Material</span><input className="input" maxLength={80} value={draft.material ?? ''} onChange={(e) => setF({ material: e.target.value || undefined }, ['material'])} /></label>
             <label className="field"><span>Notes</span><textarea className="textarea" maxLength={1000} value={draft.notes ?? ''} onChange={(e) => set({ notes: e.target.value || undefined })} /></label>
             <div className="spread" style={{ marginTop: 18 }}>
               {!isNew ? (

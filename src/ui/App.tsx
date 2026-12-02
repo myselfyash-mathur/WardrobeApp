@@ -7,6 +7,7 @@ import { Onboarding } from './screens/Onboarding'
 import { Today } from './screens/Today'
 import { Closet } from './screens/Closet'
 import { ItemEditor } from './screens/ItemEditor'
+import { AddPieces } from './screens/AddPieces'
 import { Boards, BoardDetail } from './screens/Boards'
 import { Journal } from './screens/Journal'
 import { WeatherPage } from './screens/Weather'
@@ -38,7 +39,7 @@ export function App() {
           <Routes>
             <Route path="/" element={<Today />} />
             <Route path="/closet" element={<Closet />} />
-            <Route path="/item/new" element={<ItemEditor />} />
+            <Route path="/item/new" element={<AddPieces />} />
             <Route path="/item/:id" element={<ItemEditor />} />
             <Route path="/boards" element={<Boards />} />
             <Route path="/boards/:id" element={<BoardDetail />} />

@@ -96,7 +96,32 @@ export function occasionFitItem(i: ClothingItem, o: Occasion): number {
 export function occasionFit(items: ClothingItem[], o: Occasion): number {
   const core = items.filter((i) => slotOf(i) !== 'ACCESSORY')
   const base = core.length ? core : items
-  return (base.reduce((a, i) => a + occasionFitItem(i, o), 0) / base.length) * formalityCoherence(base)
+  return Math.min(1, (base.reduce((a, i) => a + occasionFitItem(i, o), 0) / base.length) * formalityCoherence(base) * pairingFit(base))
+}
+
+/**
+ * Combinations people avoid even when colours and dressiness work out, by garment kind (when known).
+ * Returns a multiplier: 1 = fine, below 1 = an odd pairing, slightly above 1 = a classic set.
+ */
+const PAIRING_RULES: [string[], string[], number][] = [
+  [['joggers', 'leggings'], ['blazer', 'nehru-jacket', 'formal-shoes', 'heels', 'shirt-formal', 'loafers'], 0.6],
+  [['shorts'], ['formal-shoes', 'blazer', 'shirt-formal', 'heels', 'nehru-jacket'], 0.65],
+  [['saree', 'lehenga', 'anarkali'], ['sneakers', 'sports-shoes', 'flip-flops', 'hoodie', 'denim-jacket'], 0.6],
+  [['evening-dress'], ['sneakers', 'sports-shoes', 'flip-flops', 'hoodie'], 0.6],
+  [['trousers', 'shirt-formal'], ['flip-flops', 'sports-shoes'], 0.65],
+  [['sports-shoes'], ['skirt', 'dress', 'blouse', 'kurta', 'chinos', 'trousers', 'wide-leg'], 0.75],
+  [['tank'], ['blazer', 'formal-shoes', 'trousers'], 0.75],
+]
+const PAIRING_BONUS: [string[], string[], number][] = [
+  [['kurta', 'kurti'], ['salwar', 'juttis'], 1.06],
+  [['shirt-formal'], ['trousers', 'formal-shoes'], 1.04],
+]
+export function pairingFit(items: ClothingItem[]): number {
+  const kinds = new Set(items.map((i) => i.subtype).filter((x): x is string => !!x))
+  let m = 1
+  for (const [a, b, f] of PAIRING_RULES) if (a.some((k) => kinds.has(k)) && b.some((k) => kinds.has(k))) m = Math.min(m, f)
+  if (m === 1) for (const [a, b, f] of PAIRING_BONUS) if (a.some((k) => kinds.has(k)) && b.some((k) => kinds.has(k))) m = Math.max(m, f)
+  return m
 }
 
 /** Pieces should sit at a similar dressiness: gym trainers under a blazer read as a mistake. 1 = coherent. */
@@ -156,9 +181,11 @@ export interface RecommendationRequest {
   latitude?: number
   /** Optional AI style board: when set, it drives the "style" term and adds its own weight. */
   styleBoard?: { name: string; match: (items: ClothingItem[]) => StyleMatch; weight: number }
+  /** Ready-made outfits to consider too (e.g. pinned looks recreated from the wardrobe), with a bonus. */
+  extraCandidates?: { items: ClothingItem[]; boost: number; lookId?: string }[]
 }
 
-export interface Recommendation { items: ClothingItem[]; score: number; confidence: number; reasons: string[]; features: number[]; styleScore?: number; key: string }
+export interface Recommendation { items: ClothingItem[]; score: number; confidence: number; reasons: string[]; features: number[]; styleScore?: number; key: string; lookId?: string }
 export interface RecommendationResult { outfits: Recommendation[]; missing: Slot[]; needsOuter: boolean; rainMode: boolean; tips: string[] }
 
 export const outfitKey = (ids: string[]) => [...ids].sort().join('|')
@@ -232,6 +259,25 @@ export function recommend(req: RecommendationRequest): RecommendationResult {
     if ((req.dislikedCombos ?? []).some((c) => c.every((id) => ids.includes(id)))) continue
     if (outfitProblems(items, ctx).length) continue
     candidates.push(score(items, req, w, day, adjMean, rainMode, needsOuter, dayTags))
+  }
+
+  // Recreated looks: same rules and scoring, plus their bonus. A layer is added when the weather needs one.
+  const live = new Set(pool.map((i) => i.id))
+  for (const extra of req.extraCandidates ?? []) {
+    let items = extra.items.filter((i) => live.has(i.id))
+    if (needsOuter && outers.length && !items.some((i) => slotOf(i) === 'OUTER')) {
+      const o = top(outers, 1)[0]
+      if (o) items = [...items, o]
+    }
+    const ids = items.map((i) => i.id)
+    const key = outfitKey(ids)
+    if (exclude.has(key) || outfitProblems(items, ctx).length) continue
+    if (must.length && !must.every((m) => ids.includes(m))) continue
+    if ((req.dislikedCombos ?? []).some((c) => c.every((id) => ids.includes(id)))) continue
+    const rec = score(items, req, w, day, adjMean, rainMode, needsOuter, dayTags)
+    const boosted = { ...rec, score: rec.score + extra.boost, lookId: extra.lookId }
+    const at = candidates.findIndex((c) => c.key === key)
+    if (at >= 0) { if (candidates[at]!.score < boosted.score) candidates[at] = boosted } else candidates.push(boosted)
   }
 
   const r = rng(req.seed ?? 0)

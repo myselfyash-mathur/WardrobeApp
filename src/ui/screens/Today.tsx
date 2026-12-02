@@ -151,6 +151,7 @@ function OutfitSheet({ index, rec, favorite, given, onFeedback, onSwap, onFavori
 }) {
   const [more, setMore] = useState(false)
   const items = orderForDisplay(rec.items)
+  const look = useAppState().inspirations.find((x) => x.id === rec.lookId)
   const tapes = ['', 'blush', 'blue']
   return (
     <article className={`sheet outfit tape ${tapes[index % 3]}`} aria-label={`Outfit ${index + 1}, ${rec.confidence}% match`}>
@@ -166,6 +167,7 @@ function OutfitSheet({ index, rec, favorite, given, onFeedback, onSwap, onFavori
         ))}
       </div>
       <ul className="notes">{rec.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+      {look && <div className="inspired"><div className="thumb"><Photo id={look.thumbId} alt="" /></div><span>Your version of a look you pinned</span></div>}
       <div className="actions">
         <button className="btn small primary" onClick={() => onFeedback('WORN')} disabled={given === 'WORN'}><IconCheck /> {given === 'WORN' ? 'Worn today' : 'Wear this'}</button>
         <button className="icon-btn" aria-label="Like" aria-pressed={given === 'LIKE'} onClick={() => onFeedback('LIKE')}><IconUp /></button>

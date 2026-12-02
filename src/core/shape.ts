@@ -1,5 +1,6 @@
 import type { Category } from './types'
-import { borderColor, bOf, fitWithin, gOf, type Raster, rOf } from './imageMath'
+import type { Raster } from './imageMath'
+import { segment, type Mask } from './analyze'
 
 /**
  * Guesses what kind of garment a product-style photo shows (one piece on a plain backdrop) from its
@@ -16,27 +17,20 @@ import { borderColor, bOf, fitWithin, gOf, type Raster, rOf } from './imageMath'
  */
 export interface ShapeGuess { category: Category; confident: boolean; why: string }
 
-export function silhouette(src: Raster) {
-  const s = fitWithin(src, 96)
-  const bg = borderColor(src)
-  const W = s.width, H = s.height
-  const mask = new Uint8Array(W * H)
-  for (let i = 0; i < W * H; i++) {
-    const d = Math.hypot(s.data[i * 4]! - rOf(bg), s.data[i * 4 + 1]! - gOf(bg), s.data[i * 4 + 2]! - bOf(bg))
-    mask[i] = d > 38 ? 1 : 0
-  }
+export function silhouette(src: Raster, mask: Mask = segment(src, 96)) {
+  const W = mask.w, H = mask.h, on = mask.on
   let x0 = W, x1 = -1, y0 = H, y1 = -1, area = 0
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mask[y * W + x]) {
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (on[y * W + x]) {
     area++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y
   }
-  return { mask, W, H, x0, x1, y0, y1, area }
+  return { mask: on, W, H, x0, x1, y0, y1, area, reliable: mask.reliable }
 }
 
-export function guessCategory(src: Raster): ShapeGuess {
-  const { mask, W, H, x0, x1, y0, y1, area } = silhouette(src)
+export function guessCategory(src: Raster, m?: Mask): ShapeGuess {
+  const { mask, W, H, x0, x1, y0, y1, area, reliable } = silhouette(src, m)
   const bw = x1 - x0 + 1, bh = y1 - y0 + 1
   // Nothing stands out from the backdrop (or the garment fills the frame): no reliable shape.
-  if (x1 < 0 || area < W * H * 0.04 || (bw >= W - 2 && bh >= H - 2)) return { category: 'TOP', confident: false, why: 'no clear outline' }
+  if (!reliable || x1 < 0 || area < W * H * 0.04 || (bw >= W - 2 && bh >= H - 2)) return { category: 'TOP', confident: false, why: 'no clear outline' }
 
   const aspect = bh / bw
   const rowWidth = (fy: number) => {

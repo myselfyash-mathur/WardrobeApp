@@ -112,3 +112,22 @@ describe('garment type from the photo', () => {
     expect(guessCategory(makeRaster(100, 100, () => ink)).confident).toBe(false)
   })
 })
+
+describe('garment pairing rules', () => {
+  const prefs = { favoriteColors: [], avoidColors: [], styles: [], unit: 'C' as const }
+  it('avoids gym joggers with heels or a blazer', async () => {
+    const { pairingFit } = await import('./recommender')
+    expect(pairingFit([item('j', 'BOTTOM', { subtype: 'joggers' }), item('h', 'SHOES', { subtype: 'heels' })])).toBeLessThan(0.7)
+    expect(pairingFit([item('k', 'TOP', { subtype: 'kurta' }), item('s', 'BOTTOM', { subtype: 'salwar' })])).toBeGreaterThan(1)
+    expect(pairingFit([item('t', 'TOP', { subtype: 'tshirt' }), item('j', 'BOTTOM', { subtype: 'jeans' })])).toBe(1)
+  })
+  it('pairs a saree with juttis rather than running shoes', () => {
+    const items = [
+      item('saree', 'DRESS', { subtype: 'saree', formality: 4, color: 'RED' }),
+      item('runners', 'SHOES', { subtype: 'sports-shoes', formality: 0, color: 'WHITE', favorite: true }),
+      item('juttis', 'SHOES', { subtype: 'juttis', formality: 3, color: 'BEIGE' }),
+    ]
+    const res = recommend({ items, day: day(24), occasion: 'PARTY', prefs, count: 1 })
+    expect(res.outfits[0]!.items.map((i) => i.id)).toContain('juttis')
+  })
+})

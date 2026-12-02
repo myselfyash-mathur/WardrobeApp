@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from 'react'
 import { localToday, systemClock } from '../core/dates'
 import { findDuplicate, mergeItems, type DuplicateMatch } from '../core/duplicates'
-import { dHash, garmentColors, guessPattern } from '../core/imageMath'
+import { dHash } from '../core/imageMath'
+import { LOOK_VERSION } from '../core/analyze'
 import { profile } from '../core/learner'
 import { outfitKey, recommend, type Recommendation, type RecommendationResult } from '../core/recommender'
 import {
-  CATEGORY_DEFAULTS, type ClothingItem, DEFAULT_PREFS, type FeedbackEntry, type FeedbackKind, type Inspiration, type Occasion, type Outfit,
+  type ClothingItem, DEFAULT_PREFS, type StoredLook, type FeedbackEntry, type FeedbackKind, type Inspiration, type Occasion, type Outfit,
   type Preferences, type SavedLocation, type StyleBoard, type TrendArticle, type WearEntry,
 } from '../core/types'
 import { type DayWeather, type Forecast, localAlerts, summarizeDay, type WeatherAlert } from '../core/weather'
@@ -15,10 +16,10 @@ import { ingestImage, isSafeStoredImage } from '../security/ingest'
 import { type NetEvent, onNetEvent } from '../security/net'
 import { validPrefs } from '../security/validate'
 import { Vault } from '../security/vault'
-import { type BoardProfile, buildBoardProfile, paletteGaps, styleMatch, type PaletteGap } from '../style/engine'
-import { getEmbedder, type Embedder } from '../style/embedder'
-import { guessCategory } from '../core/shape'
-import type { Raster } from '../core/imageMath'
+import { type BoardProfile, buildBoardProfile, paletteGaps, type PaletteGap } from '../style/engine'
+import { currentEmbedder, getEmbedder, modelStatus, onModelStatus, type ModelStatus } from '../style/embedder'
+import { ANALYSIS_VERSION, detectGarment, detectLook, type GarmentDetection, type LookDetection } from '../style/detect'
+import { outfitVsBoard, recreateBoard, type Recreation } from '../style/recreate'
 import { fetchTrends } from './trends'
 import { fetchForecast, sampleForecast } from './weatherApi'
 
@@ -40,12 +41,17 @@ export interface AppState {
   netlog: NetEvent[]
   trends: { articles: TrendArticle[]; failed: string[]; fetchedAt?: number; loading: boolean }
   embeddingModel?: string
+  /** On-device vision model: absent, downloading (with progress), ready or failed. */
+  model: ModelStatus
+  /** Photos re-read in the background after an update or when the model arrives. */
+  reanalysing?: { done: number; total: number }
   demo: boolean
 }
 
 const initial = (): AppState => ({
   phase: 'loading', items: [], outfits: [], wear: [], feedback: [], boards: [], inspirations: [], locations: [],
   prefs: DEFAULT_PREFS, weather: { kind: 'idle' }, netlog: [], trends: { articles: [], failed: [], loading: false }, demo: false,
+  model: modelStatus(),
 })
 
 const WEATHER_MAX_AGE = 3600
@@ -57,6 +63,8 @@ class AppStore {
   private urlCache = new Map<string, string>()
   private idleTimer?: ReturnType<typeof setTimeout>
   private hiddenAt?: number
+  private offModel?: () => void
+  private reanalysing = false
 
   constructor() {
     onNetEvent((e) => {
@@ -115,36 +123,61 @@ class AppStore {
       prefs: validPrefs(settings, DEFAULT_PREFS), forecast: cache, netlog: netlog ?? [],
     })
     this.bumpIdle()
-    void getEmbedder().then((e) => { this.set({ embeddingModel: e.model }); void this.reembed() })
+    this.set({ embeddingModel: currentEmbedder().model, model: modelStatus() })
+    this.offModel ??= onModelStatus((m) => this.set({ model: m }))
+    // Bring older photos up to the current analysis now, then again once the model has downloaded.
+    void this.reanalyse()
+    void getEmbedder().then((e) => { if (e.model !== this.state.embeddingModel) { this.set({ embeddingModel: e.model }); void this.reanalyse() } })
     void this.refreshWeather(false)
   }
 
-  /** When the vision model changes (e.g. you add it later), re-read existing photos on this device in the background. */
-  private async reembed() {
-    const embedder = await getEmbedder()
-    const read = async (imageId: string) => {
-      const bytes = await this.vault.getBlob(imageId)
-      if (!bytes || !isSafeStoredImage(bytes)) return undefined
-      const { analysis } = await ingestImage(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' }))
-      return { analysis, embedding: await embedder.embed(analysis) }
-    }
-    for (const it of this.state.items.filter((i) => i.embeddingModel !== embedder.model || !i.detected)) {
-      if (this.state.phase !== 'unlocked') return
-      try {
-        const r = await read(it.imageId); if (!r) continue
-        const next = { ...it, embedding: r.embedding, embeddingModel: embedder.model, detected: detectCategory(r.analysis, r.embedding, embedder) }
-        await this.vault.put('items', next.id, next)
-        this.set({ items: this.state.items.map((i) => (i.id === next.id ? next : i)) })
-      } catch { /* leave it; it's retried next unlock */ }
-    }
-    for (const x of this.state.inspirations.filter((i) => i.embeddingModel !== embedder.model)) {
-      if (this.state.phase !== 'unlocked') return
-      try {
-        const r = await read(x.imageId); if (!r) continue
-        const next = { ...x, embedding: r.embedding, embeddingModel: embedder.model }
-        await this.vault.put('inspirations', next.id, next)
-        this.set({ inspirations: this.state.inspirations.map((i) => (i.id === next.id ? next : i)) })
-      } catch { /* retried next unlock */ }
+  /**
+   * Re-reads photos saved by an older analysis or a different model, on this device, in the background.
+   * Fields you changed by hand are never overwritten.
+   */
+  private async reanalyse() {
+    if (this.reanalysing) return
+    this.reanalysing = true
+    try {
+      const embedder = currentEmbedder()
+      const read = async (imageId: string) => {
+        const bytes = await this.vault.getBlob(imageId)
+        if (!bytes || !isSafeStoredImage(bytes)) return undefined
+        return (await ingestImage(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' }))).analysis
+      }
+      const items = this.state.items.filter((i) => (i.analysisVersion ?? 0) < ANALYSIS_VERSION || i.embeddingModel !== embedder.model)
+      const looks = this.state.inspirations.filter((i) => (i.look?.version ?? 0) < LOOK_VERSION || i.embeddingModel !== embedder.model)
+      const total = items.length + looks.length
+      let done = 0
+      if (total) this.set({ reanalysing: { done, total } })
+      for (const it of items) {
+        if (this.state.phase !== 'unlocked' || currentEmbedder().model !== embedder.model) break
+        try {
+          const raster = await read(it.imageId)
+          if (raster) {
+            const next = applyDetection(it, await detectGarment(raster, embedder))
+            await this.vault.put('items', next.id, next)
+            this.set({ items: this.state.items.map((i) => (i.id === next.id ? { ...next, edited: i.edited ?? next.edited } : i)) })
+          }
+        } catch { /* retried next time */ }
+        this.set({ reanalysing: { done: ++done, total } })
+      }
+      for (const x of looks) {
+        if (this.state.phase !== 'unlocked' || currentEmbedder().model !== embedder.model) break
+        try {
+          const raster = await read(x.imageId)
+          if (raster) {
+            const d = await detectLook(raster, embedder)
+            const next: Inspiration = { ...x, ...lookFields(d) }
+            await this.vault.put('inspirations', next.id, next)
+            this.set({ inspirations: this.state.inspirations.map((i) => (i.id === next.id ? next : i)) })
+          }
+        } catch { /* retried next time */ }
+        this.set({ reanalysing: { done: ++done, total } })
+      }
+    } finally {
+      this.reanalysing = false
+      this.set({ reanalysing: undefined })
     }
   }
 
@@ -168,19 +201,18 @@ class AppStore {
   }
 
   // ---- items
-  async addItem(file: Blob): Promise<{ item: ClothingItem; duplicate?: DuplicateMatch }> {
+  /** Reads a photo into an unsaved draft. The photo is encrypted immediately; discard the draft to delete it. */
+  async addItem(file: Blob): Promise<{ item: ClothingItem; duplicate?: DuplicateMatch; detection: GarmentDetection }> {
     const { clean, imageId, thumbId } = await this.storeImage(file)
-    const embedder = await getEmbedder()
+    const detection = await detectGarment(clean.analysis, currentEmbedder())
     const now = Date.now()
-    const embedding = await embedder.embed(clean.analysis)
-    const detected = detectCategory(clean.analysis, embedding, embedder)
-    const item: ClothingItem = {
-      id: newId(), category: detected.category, colors: garmentColors(clean.analysis), pattern: guessPattern(clean.analysis),
-      ...CATEGORY_DEFAULTS[detected.category], waterproof: false, detected, occasions: [], seasons: [], weather: [], favorite: false, archived: false,
-      imageId, thumbId, sha256: await sha256Hex(clean.originalBytes), dhash: dHash(clean.analysis),
-      embedding, embeddingModel: embedder.model, createdAt: now, updatedAt: now,
+    const base: ClothingItem = {
+      id: newId(), category: detection.category, colors: [], pattern: 'SOLID', formality: 2, warmth: 2, waterproof: false,
+      occasions: [], seasons: [], weather: [], favorite: false, archived: false, edited: [],
+      imageId, thumbId, sha256: await sha256Hex(clean.originalBytes), dhash: dHash(clean.analysis), createdAt: now, updatedAt: now,
     }
-    return { item, duplicate: findDuplicate(item.sha256, item.dhash, this.state.items) }
+    const item = applyDetection(base, detection)
+    return { item, duplicate: findDuplicate(item.sha256, item.dhash, this.state.items), detection }
   }
 
   async discardDraft(item: ClothingItem) { await this.vault.deleteBlob(item.imageId, item.thumbId) }
@@ -296,13 +328,14 @@ class AppStore {
     this.set({ boards: this.state.boards.filter((b) => b.id !== id), inspirations: this.state.inspirations.filter((i) => i.boardId !== id), prefs })
   }
   async addInspirations(boardId: string, files: Blob[], onProgress?: (done: number) => void): Promise<string[]> {
-    const embedder = await getEmbedder()
+    const embedder = currentEmbedder()
     const errors: string[] = []
     const added: Inspiration[] = []
     for (const [n, f] of files.slice(0, 40).entries()) {
       try {
         const { clean, imageId, thumbId } = await this.storeImage(f)
-        const insp: Inspiration = { id: newId(), boardId, imageId, thumbId, colors: garmentColors(clean.analysis), embedding: await embedder.embed(clean.analysis), embeddingModel: embedder.model, createdAt: Date.now() }
+        const d = await detectLook(clean.analysis, embedder)
+        const insp: Inspiration = { id: newId(), boardId, imageId, thumbId, createdAt: Date.now(), ...lookFields(d) }
         await this.vault.put('inspirations', insp.id, insp)
         added.push(insp)
       } catch (e) {
@@ -326,6 +359,21 @@ class AppStore {
     if (!model) return undefined
     return buildBoardProfile(this.state.inspirations.filter((i) => i.boardId === boardId), model)
   }
+  /** Scores a given outfit like any suggestion (weather, occasion, learning), so it can be rated or worn. */
+  evaluate(items: ClothingItem[], occasion: Occasion, boardId?: string): Recommendation | undefined {
+    const ids = items.map((i) => i.id)
+    const r = this.plan({ occasion, rainReady: false, seed: 0, exclude: [], mustInclude: ids, boardId, count: 1 }).result.outfits[0]
+    return r && ids.every((id) => r.items.some((i) => i.id === id)) ? r : undefined
+  }
+
+  /** Each pinned look on a board, rebuilt from the wardrobe (best match first). */
+  recreations(boardId: string, occasion?: Occasion): Recreation[] {
+    const looks = this.state.inspirations.filter((i) => i.boardId === boardId && i.look)
+    const f = this.state.forecast
+    const day = f ? summarizeDay(f, Math.floor((systemClock.now() + f.offsetSec) / 86400), this.state.prefs.activeStartHour, this.state.prefs.activeEndHour) : undefined
+    const needsOuter = !!day && (day.minApparentC < 14 || day.rainWindows.length > 0)
+    return recreateBoard(looks, this.state.items, { occasion, needsOuter, model: currentEmbedder().model })
+  }
   boardGaps(boardId: string): PaletteGap[] {
     const p = this.boardProfile(boardId)
     return p ? paletteGaps(p, this.state.items) : []
@@ -347,13 +395,21 @@ class AppStore {
       for (const id of o?.itemIds ?? []) lastWorn[id] = Math.max(lastWorn[id] ?? -Infinity, w.day)
     }
     const board = a.boardId ? s.boards.find((b) => b.id === a.boardId) : undefined
-    const bp = board ? this.boardProfile(board.id) : undefined
+    const looks = board ? s.inspirations.filter((i) => i.boardId === board.id && i.look) : []
+    const recreated = board && looks.length ? recreateBoard(looks, s.items, { occasion: a.occasion, model: currentEmbedder().model }) : []
     const result = recommend({
       items: s.items, day, occasion: a.occasion, prefs: s.prefs,
       daysSinceWorn: Object.fromEntries(Object.entries(lastWorn).map(([k, v]) => [k, dayNum - v])),
       affinity: learned.affinity, pairAffinity: learned.pairAffinity, dislikedCombos: learned.dislikedCombos, weights: learned.weights, warmthOffsetC: learned.warmthOffsetC,
       rainReady: a.rainReady, seed: a.seed, exclude: a.exclude, mustInclude: a.mustInclude, count: a.count ?? 4, latitude: f?.lat,
-      styleBoard: board && bp ? { name: board.name, weight: 0.45, match: (items) => styleMatch(bp, board.name, items) } : undefined,
+      styleBoard: board && looks.length ? {
+        name: board.name, weight: 0.8,
+        match: (items) => {
+          const m = outfitVsBoard(items, looks)
+          return { score: m.score, reason: m.score >= 0.45 ? `Recreates a look from “${board.name}”` : undefined }
+        },
+      } : undefined,
+      extraCandidates: recreated.map((r) => ({ items: r.items, boost: 0.25 * r.score, lookId: r.lookId })),
     })
     return { day, result, dayNum, alerts: f ? localAlerts(f, dayNum) : [] }
   }
@@ -455,10 +511,35 @@ export function useAppState(): AppState {
   return useSyncExternalStore(store.subscribe, store.get)
 }
 
-/** Vision model's answer when it has one, otherwise the silhouette heuristic. */
-function detectCategory(analysis: Raster, embedding: number[], embedder: Embedder): { category: ClothingItem['category']; confident: boolean } {
-  const fromModel = embedder.categorize?.(embedding)
-  if (fromModel?.confident) return fromModel
-  const g = guessCategory(analysis)
-  return { category: g.category, confident: g.confident }
+/** Fills a clothing item from a fresh analysis, leaving alone every field you set by hand. */
+export function applyDetection(item: ClothingItem, d: GarmentDetection): ClothingItem {
+  // Items saved before edits were tracked: keep their type and dressiness/warmth (the user may have set them).
+  const edited = new Set(item.edited ?? ['category', 'formality', 'warmth', 'occasions'])
+  const next: ClothingItem = {
+    ...item,
+    detected: { category: d.category, confident: d.categoryConfident },
+    embedding: d.embedding, embeddingModel: d.embeddingModel, analysisVersion: ANALYSIS_VERSION,
+  }
+  if (!edited.has('colors') && d.colors.length) next.colors = d.colors
+  if (!edited.has('pattern')) next.pattern = d.pattern
+  if (!edited.has('material') && d.material) next.material = d.material
+  const categoryChanges = !edited.has('category') && (d.categoryConfident || !item.analysisVersion) && d.category !== item.category
+  if (categoryChanges) next.category = d.category
+  if (!edited.has('subtype')) next.subtype = d.subtype && (next.category === d.category) ? d.subtype : undefined
+  if (!edited.has('formality')) next.formality = d.formality
+  if (!edited.has('warmth')) next.warmth = Math.max(1, d.warmth)
+  if (!edited.has('occasions') && d.occasions) next.occasions = d.occasions
+  if (!item.edited?.length && d.waterproof) next.waterproof = true
+  return next
+}
+
+function lookFields(d: LookDetection): Pick<Inspiration, 'colors' | 'embedding' | 'embeddingModel' | 'look'> {
+  const region = (r: LookDetection['upper'], m?: { embedding: number[]; subtype?: string }) => ({ colors: r.colors, box: r.box, embedding: m?.embedding, subtype: m?.subtype })
+  const look: StoredLook = {
+    version: d.version, model: d.model, onePiece: d.onePiece, styles: d.styles,
+    upper: region(d.upper, d.regions?.upper), lower: region(d.lower, d.regions?.lower), feet: region(d.feet, d.regions?.feet),
+  }
+  // The board palette comes from the clothes in the photo, not its background.
+  const colors = [...d.upper.colors.map((c) => ({ ...c, share: c.share * 0.45 })), ...d.lower.colors.map((c) => ({ ...c, share: c.share * 0.4 })), ...d.feet.colors.map((c) => ({ ...c, share: c.share * 0.15 }))]
+  return { colors, embedding: d.embedding, embeddingModel: d.model, look }
 }

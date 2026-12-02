@@ -20,6 +20,15 @@ const policy = tt?.createPolicy('wardrobe', {
     throw new TypeError('Blocked script URL')
   },
 })
+// The on-device model's runtime starts its worker threads from plain URLs. This fallback policy lets
+// exactly those through (same-origin files under /ort/) and still rejects HTML and script strings.
+tt?.createPolicy('default', {
+  createScriptURL(u: string) {
+    const url = new URL(u, location.href)
+    if (url.origin === location.origin && /^\/ort\/[a-z0-9._-]+\.mjs$/i.test(url.pathname)) return u
+    throw new TypeError('Blocked script URL')
+  },
+} as never)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   addEventListener('load', () => {

@@ -10,7 +10,7 @@ Nothing you add leaves your device. There is no account, no server-side database
 ```bash
 npm install
 npm run dev        # http://localhost:5173 (dev only: "Load demo wardrobe" fills it with sample data)
-npm test           # 52 unit tests: outfit rules, recommender, crypto vault, backup, image checks, feed sanitiser, style engine
+npm test           # 86 unit tests: photo analysis, look recreation, outfit rules, crypto vault, backup, feed sanitiser
 npm run build      # type-check + production build into dist/
 npm run preview    # serves dist/ with the real security headers on http://localhost:4173
 ```
@@ -59,37 +59,72 @@ What this can't protect against: malware already on your device, a weak passphra
 
 Settings, then **Back up**, downloads one encrypted `.wardrobe` file. Open the app on the other device and use **Restore a backup**. There's no automatic sync because that would need a server holding your data.
 
+## How it reads your photos
+
+**Every photo, always (no download):**
+- **Background:** the garment is separated from the backdrop by growing the backdrop inward from the photo's edges, so shadows and uneven light stay "backdrop".
+- **Colours:** grouped in a perceptual colour space and named from the well-lit part of the fabric, so folds don't turn navy into black or white into grey.
+- **Pattern:** read from how colours repeat (stripes line up one way, checks both ways), not from creases.
+- **Photo checks:** the app warns about dark, blurry or busy photos.
+
+**The style model (recommended):** [Marqo-FashionSigLIP](https://huggingface.co/Marqo/marqo-fashionSigLIP), a vision model trained on clothing (Apache-2.0).
+- **What it does:** names the garment (57 kinds, including kurta, saree and juttis), its pattern and material, and checks that the photo shows a single piece. It also lets style boards compare your clothes with the outfits you pin.
+- **Where it runs:** on the phone, in WebAssembly. Your photos are never uploaded.
+
+How it's delivered:
+- **Build:** `npm run build` runs `scripts/fetch-model.mjs` first. That downloads the model from Hugging Face and publishes it from **your own site**, so the phone only ever talks to your site.
+- **First use on a phone:** one download (~94 MB), after which it works offline. The phone checks its SHA-256 and re-reads older photos in the background. Progress shows in Settings, under **Style model**.
+- **Lighter option:** for older or low-memory phones, set the Cloudflare build variable `WARDROBE_MODEL=light` (MobileCLIP-S0, ~12 MB, general-purpose). `WARDROBE_MODEL=none` builds without a model.
+- **Failures:** if the download fails during a build, the build still succeeds without it.
+
+Nothing is "trained" on a server. The model stays fixed; your boards and your likes and dislikes are turned into preferences on your device.
+
+## Adding clothes
+
+1. Go to Wardrobe, then **Add pieces**, and pick up to 30 photos at once.
+2. Each photo becomes a card with its detected type, kind, colours and pattern. Fix anything that's wrong.
+3. Tap **Save all**.
+
+Anything you change by hand is never overwritten by later re-analysis.
+
+## Style boards
+
+Pin full-length outfit photos; screenshots are fine.
+- **Recreation:** each look is read part by part (top, bottom or dress, shoes) and **recreated from your own clothes**, shown side by side with a match score for each piece.
+- **Gaps:** missing pieces are named, for example "For a nearer match: beige wide-leg trousers".
+- **Use on Today:** makes your daily suggestions follow the board.
+
 ## How outfits are put together
 
-1. **Every piece has a role.** When you add a photo, its outline is checked (two legs means trousers, wide and low means shoes, and so on) and the type is filled in. If the photo is unclear you're asked to pick, and *Save* waits until you do. Older pieces are checked in the background, and Today warns you if, say, jeans are saved as a top.
-2. **Hard rules.** Every suggestion has exactly one top and one bottom (or one dress), shoes if you own any, a jacket or coat when it's cold or rainy and you own one, and never the same piece twice. A test generates 300 random wardrobes and checks that no incomplete outfit ever comes out.
-3. **Scoring.** Each complete outfit gets points for: weather (warmth and rain gear), occasion (with consistent dressiness, so no gym trainers under a blazer), colour harmony (including tops and bottoms that are too matchy), your styles or the active style board, pieces you like, pairs of pieces you like *together*, and favourites. Pieces worn recently lose points.
-4. **Variety.** The four outfits shown are picked to differ: repeating a top costs more than repeating shoes.
-5. **Learning.** Like, Dislike, Wear this, Too hot and Too cold tune the weights, item and pair preferences, and your temperature comfort, on your device.
+1. **Every piece has a role.** Its type is detected from the photo; if the app is unsure, it asks before saving.
+2. **Hard rules.** Exactly one top and one bottom (or one dress), shoes if you own any, a jacket or coat when it's cold or rainy and you own one, and never the same piece twice. A test checks this across 300 random wardrobes.
+3. **Scoring.** Each outfit gets points for:
+   - weather (warmth, rain gear);
+   - occasion, with consistent dressiness and sensible pairings (no heels with joggers; juttis rather than running shoes with a saree);
+   - colour harmony and pattern mixing;
+   - your active style board;
+   - pieces and *pairs* you like, and favourites.
+
+   Pieces worn recently lose points.
+4. **Variety.** The outfits shown are picked to differ; repeating a top costs more than repeating shoes.
+5. **Learning.** Like, Dislike, Wear this, Too hot and Too cold tune the weights on your device.
 
 ## Paper
 
-Settings, then **Paper**: Notebook (dotted), Kraft (brown paper and index cards), Blueprint (chalk on pattern paper), Night (charcoal sketchbook), or match your device.
-
-## The style engine
-
-* **Built in (default, 0 MB extra):** a colour and texture descriptor per photo. Boards learn their palette and 1 to 3 "themes" (clusters), and outfits from your wardrobe are scored by how close they are to the board.
-* **Optional vision model (about 12 to 25 MB, downloaded once):** run `python tools/prepare_model.py` on your computer. It exports a MobileCLIP image encoder (int8) into `public/models/`. Rebuild and deploy. Boards then understand silhouettes and vibes, show "feels like: old money, linen summer", and existing photos are re-read in the background. Inference runs on your device in WebAssembly; nothing is uploaded.
-
-Nothing is "trained" on a server. The model stays fixed; your boards are turned into style profiles on your device, and your likes and dislikes tune a small preference model, also on your device.
+Settings, then **Paper**: Notebook, Kraft, Blueprint, Night, or match your device.
 
 ## Project layout
 
 ```
 src/core/       recommender, learner, weather logic, image maths, feed sanitiser (pure, tested)
-src/style/      embedding engine and optional ONNX model loader
+src/style/      vision model loader, garment/look detection, look recreation, labels
 src/security/   crypto, encrypted vault, image intake, network gate, backup, validators
 src/data/       app store, weather API, trends
 src/ui/         screens and components (paper-notebook design)
 src/sw-template.js   service worker (precache list generated at build)
 security-headers.mjs one place for CSP and headers, used by preview and the deploy configs
 functions/api/feed.ts  Cloudflare Pages function: fixed list of fashion RSS feeds, served as plain text
-tools/prepare_model.py  optional model export
+scripts/fetch-model.mjs  prepares the on-device style model at build time
 ```
 
 Weather data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).

@@ -1,8 +1,7 @@
 node_modules
 dist
 *.tsbuildinfo
-public/models/*.onnx
-public/models/manifest.json
-public/models/style-tags.json
+.model-cache
+public/models
 .venv
 .DS_Store

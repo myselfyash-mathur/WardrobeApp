@@ -1,3 +1,4 @@
+import { SUBTYPES } from '../style/labels'
 // Domain model. Pure data, no browser APIs.
 
 export type Slot = 'TOP' | 'BOTTOM' | 'FULL_BODY' | 'OUTER' | 'SHOES' | 'ACCESSORY'
@@ -99,9 +100,17 @@ export interface ClothingItem {
   embeddingModel?: string
   /** What the photo looks like (silhouette or vision model), used to flag a likely wrong category. */
   detected?: { category: Category; confident: boolean }
+  /** Specific garment type from the vision model, e.g. "jeans" (see src/style/labels.json). */
+  subtype?: string
+  /** Which analysis produced the automatic fields; older items are re-read in the background. */
+  analysisVersion?: number
+  /** Fields the user set by hand: re-analysis never overwrites these. */
+  edited?: EditableField[]
   createdAt: number
   updatedAt: number
 }
+export const EDITABLE_FIELDS = ['category', 'subtype', 'colors', 'pattern', 'material', 'formality', 'warmth', 'occasions'] as const
+export type EditableField = (typeof EDITABLE_FIELDS)[number]
 
 /** Sensible starting values when a category is chosen; the user can still change them. */
 export const CATEGORY_DEFAULTS: Record<Category, { warmth: number; formality: number }> = {
@@ -116,7 +125,9 @@ export const primaryColor = (i: Pick<ClothingItem, 'colors'>): ColorFamily | und
 export const displayName = (i: ClothingItem): string => {
   if (i.name?.trim()) return i.name.trim()
   const c = primaryColor(i)
-  const s = [c ? COLOR_FAMILIES[c].label : null, CATEGORIES[i.category].label.toLowerCase()].filter(Boolean).join(' ')
+  const st = i.subtype ? SUBTYPES[i.subtype] : undefined
+  const kind = st && st.category === i.category ? st.label.toLowerCase() : CATEGORIES[i.category].label.toLowerCase()
+  const s = [c ? COLOR_FAMILIES[c].label : null, kind].filter(Boolean).join(' ')
   return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
@@ -202,7 +213,19 @@ export interface Inspiration {
   colors: ColorSwatch[]
   embedding: number[]
   embeddingModel: string
+  /** Region-by-region reading of the outfit (top, bottom, shoes), used to recreate the look. */
+  look?: StoredLook
   createdAt: number
+}
+export interface StoredRegion { colors: ColorSwatch[]; box: [number, number, number, number]; embedding?: number[]; subtype?: string }
+export interface StoredLook {
+  version: number
+  model: string
+  upper: StoredRegion
+  lower: StoredRegion
+  feet: StoredRegion
+  onePiece: boolean
+  styles?: { id: string; p: number }[]
 }
 
 export interface TrendArticle { url: string; title: string; source: string; publishedAt?: number; summary: string }

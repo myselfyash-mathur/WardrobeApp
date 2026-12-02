@@ -66,6 +66,11 @@ export function Settings() {
           <input type="checkbox" checked={p.trendsEnabled} onChange={(e) => store.updatePrefs({ trendsEnabled: e.target.checked })} /></label>
       </section>
 
+      <h2 className="section-title">Style model</h2>
+      <section className="sheet" aria-label="Style model">
+        <ModelState />
+      </section>
+
       <h2 className="section-title">Security</h2>
       <section className="sheet ruled tape blue">
         <label className="field"><span>Lock after I’m away for</span>
@@ -193,5 +198,24 @@ function EraseDialog({ onClose }: { onClose: () => void }) {
         <button className="btn danger solid" disabled={typed.trim().toLowerCase() !== 'erase'} onClick={() => store.eraseEverything()}>Erase everything</button>
       </div>
     </Modal>
+  )
+}
+
+function ModelState() {
+  const s = useAppState()
+  const m = s.model
+  return (
+    <div>
+      {m.state === 'absent' && <p style={{ marginTop: 0 }}>This site has no vision model, so photos are read by colour and shape only. Deploy with the model (see README) for better type, pattern and style detection.</p>}
+      {m.state === 'loading' && (
+        <>
+          <p style={{ marginTop: 0 }}>Downloading the style model to this device, once: {Math.round(m.loaded / 1e6)} of {Math.round(m.total / 1e6)} MB.</p>
+          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={m.total} aria-valuenow={m.loaded}><span style={{ width: `${(100 * m.loaded) / m.total}%` }} /></div>
+        </>
+      )}
+      {m.state === 'ready' && <p style={{ marginTop: 0 }} data-model={m.id}>The style model is on this device and runs offline ({m.threads} {m.threads === 1 ? 'thread' : 'threads'}). Photos never leave your phone.</p>}
+      {m.state === 'failed' && <p style={{ marginTop: 0 }}>The style model couldn’t be loaded ({m.message}). Photos are read by colour and shape for now.</p>}
+      {s.reanalysing && <p className="muted" style={{ marginBottom: 0 }}>Re-reading your photos with the latest analysis: {s.reanalysing.done} of {s.reanalysing.total}.</p>}
+    </div>
   )
 }
