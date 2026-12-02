@@ -81,7 +81,7 @@ export function Closet() {
           </div>
         )}
       </div>
-      <Link to="/item/new" className="btn primary fab"><IconPlus /> Add piece</Link>
+      <Link to="/item/new" className="btn primary fab"><IconPlus /> Add pieces</Link>
 
       {dupes && (
         <Modal title="Possible duplicates" onClose={() => setDupes(undefined)}>

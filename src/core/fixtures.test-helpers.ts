@@ -1,13 +1,15 @@
 import { epochDayFromYmd } from './dates'
-import type { Category, ClothingItem, ColorFamily, Pattern } from './types'
+import { COLOR_FAMILIES, type Category, type ClothingItem, type ColorFamily, type Pattern } from './types'
+
+export const swatchRgb = (f: ColorFamily) => parseInt(COLOR_FAMILIES[f].swatch.slice(1), 16)
 import type { DayWeather, Forecast } from './weather'
 
 export const DAY = epochDayFromYmd(2026, 12, 1)
 export const IST = 19800
 
-export function item(id: string, category: Category, o: Partial<{ color: ColorFamily; warmth: number; formality: number; waterproof: boolean; favorite: boolean; pattern: Pattern; archived: boolean }> = {}): ClothingItem {
+export function item(id: string, category: Category, o: Partial<{ color: ColorFamily; warmth: number; formality: number; waterproof: boolean; favorite: boolean; pattern: Pattern; archived: boolean; subtype: string }> = {}): ClothingItem {
   return {
-    id, category, colors: [{ rgb: 0, family: o.color ?? 'BLACK', share: 1 }], pattern: o.pattern ?? 'SOLID',
+    id, category, subtype: o.subtype, colors: [{ rgb: swatchRgb(o.color ?? 'BLACK'), family: o.color ?? 'BLACK', share: 1 }], pattern: o.pattern ?? 'SOLID',
     formality: o.formality ?? 2, warmth: o.warmth ?? 2, waterproof: o.waterproof ?? false, occasions: [], seasons: [], weather: [],
     favorite: o.favorite ?? false, archived: o.archived ?? false, imageId: '', thumbId: '', sha256: 'sha-' + id,
     dhash: (id.charCodeAt(0) * 2654435761 >>> 0).toString(16).padStart(8, '0') + '00000000', createdAt: 0, updatedAt: 0,

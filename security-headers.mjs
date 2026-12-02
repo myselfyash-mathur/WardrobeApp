@@ -27,9 +27,10 @@ export const CSP = [
   "object-src 'none'",
   'upgrade-insecure-requests',
   // DOM-XSS hardening: string-to-code sinks (innerHTML, script src, worker URLs…) are blocked unless they
-  // go through our single named policy, which only allows the service worker URL.
+  // go through our policies: 'wardrobe' allows only the service worker URL, 'default' only the model
+  // runtime's own worker scripts under /ort/. HTML and script strings are always rejected.
   "require-trusted-types-for 'script'",
-  'trusted-types wardrobe',
+  'trusted-types wardrobe default',
 ].join('; ')
 
 export const SECURITY_HEADERS = {

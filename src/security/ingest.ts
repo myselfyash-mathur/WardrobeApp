@@ -73,7 +73,7 @@ export async function ingestImage(file: Blob, fullEdge = 1600, thumbEdge = 480):
   try {
     bmp = await createImageBitmap(new Blob([bytes], { type: `image/${type}` }), { imageOrientation: 'from-image' })
   } catch {
-    throw new UnsupportedImageError(type === 'heic' ? 'This browser can’t open HEIC photos. Export it as JPEG first.' : 'That photo could not be opened.')
+    throw new UnsupportedImageError(type === 'heic' ? 'This browser can’t open HEIC photos. On iPhone set Camera → Formats → Most Compatible, or share the photo as JPEG first.' : 'That photo could not be opened.')
   }
   if (bmp.width * bmp.height > MAX_PIXELS) { bmp.close(); throw new UnsupportedImageError('That photo is too large to process.') }
   try {
@@ -81,7 +81,8 @@ export async function ingestImage(file: Blob, fullEdge = 1600, thumbEdge = 480):
     const fullJpeg = await toJpeg(full.c, 0.85)
     const thumb = draw(bmp, thumbEdge)
     const thumbJpeg = await toJpeg(thumb.c, 0.8)
-    const a = draw(bmp, 256)
+    // Large enough for the vision model to read the top, bottom and shoes of an outfit photo separately.
+    const a = draw(bmp, 448)
     const img = a.ctx.getImageData(0, 0, a.w, a.h)
     return { originalBytes: bytes, full: fullJpeg, thumb: thumbJpeg, analysis: { width: a.w, height: a.h, data: img.data } }
   } finally {
